@@ -103,4 +103,81 @@ describe('RepositoryIndicatorUpdater', () => {
     updater.stop()
     release()
   })
+
+  it('does not schedule an overlapping pass when setRefreshInterval is called mid-pass', async () => {
+    const { updater, started, maxActive, release } = setup()
+
+    updater.start()
+    updater.refreshNow()
+    await settle()
+    assert.equal(started(), 1)
+
+    // Changing the interval while a pass is still running must not schedule a
+    // second timer (and in particular must not queue a follow-up pass).
+    updater.setRefreshInterval(1)
+    await settle()
+    assert.equal(started(), 1)
+    assert.equal(updater['refreshTimeoutId'], null)
+
+    release()
+    await settle()
+    assert.equal(maxActive(), 1)
+
+    updater.stop()
+  })
+
+  it('respects minAgeMs cooldown in refreshNow', async () => {
+    const { updater, started, release } = setup()
+
+    updater.start()
+    updater.refreshNow(60_000)
+    await settle()
+    assert.equal(started(), 1)
+
+    // While the pass is still running, a cooldown refresh does not queue another.
+    updater.refreshNow(60_000)
+    release()
+    await settle()
+    assert.equal(started(), 1)
+
+    // Right after completion, still within the cooldown window -> skipped.
+    updater.refreshNow(60_000)
+    await settle()
+    assert.equal(started(), 1)
+
+    // Without a cooldown (minAgeMs = 0), runs immediately.
+    updater.refreshNow(0)
+    await settle()
+    assert.equal(started(), 2)
+
+    updater.stop()
+    release()
+  })
+
+  it('unblocks a paused pass on stop() and stays paused on restart until resumed', async () => {
+    const { updater, started, release } = setup()
+
+    updater.pause()
+    updater.start()
+    updater.refreshNow()
+    await settle()
+    assert.equal(started(), 0)
+
+    // Stop while paused, then start again while still paused.
+    updater.stop()
+    await settle()
+    assert.equal(updater['refreshing'], false)
+
+    updater.start()
+    updater.refreshNow()
+    await settle()
+    assert.equal(started(), 0)
+
+    updater.resume()
+    await settle()
+    assert.equal(started(), 1)
+
+    updater.stop()
+    release()
+  })
 })

@@ -172,6 +172,7 @@ import {
   IConstrainedValue,
   ICompareState,
   CommitOptions,
+  ScmRowOperation,
 } from '../app-state'
 import {
   findEditorOrDefault,
@@ -222,8 +223,7 @@ import {
   GitResetMode,
   reset,
   getBranchAheadBehind,
-  getAheadBehind,
-  revSymmetricDifference,
+  getResetCommitCounts,
   getRebaseInternalState,
   getCommit,
   appendIgnoreFile,
@@ -593,6 +593,13 @@ const ScmPanelRemotesRefreshInterval = 10 * 60 * 1000
  */
 const ScmPanelOperationWaitTimeout = 2 * 60 * 1000
 
+/**
+ * Minimum time since the last indicator pass before regaining window focus
+ * kicks off an immediate refresh. Avoids spawning a full burst of git
+ * processes across every repository and worktree on rapid alt-tabs.
+ */
+const ScmPanelFocusRefreshCooldown = 20 * 1000
+
 const MaxInvalidFoldersToDisplay = 3
 
 const lastThankYouKey = 'version-and-users-of-last-thank-you'
@@ -662,6 +669,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     number,
     ILocalRepositoryState
   >()
+  private localRepositoryStateVersion: number = 0
 
   /** Map from shortcut (e.g., :+1:) to on disk URL. */
   private emoji = new Map<string, Emoji>()
@@ -688,6 +696,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private sidebarWidth = constrain(defaultSidebarWidth)
   private scmPanelWidth = constrain(defaultScmPanelWidth)
   private scmPanelVisible: boolean = true
+  private scmPanelOperations: ReadonlyMap<string, ScmRowOperation> = new Map()
 
   /** When each repository's remotes were last read for the panel, by id. */
   private readonly scmPanelRemotesLoadedAt = new Map<number, number>()
@@ -895,7 +904,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () =>
         this.updateRepositoryIndicatorCadence(
-          document.visibilityState === 'visible'
+          document.visibilityState === 'visible' ? 'if-stale' : false
         )
       )
     }
@@ -1358,6 +1367,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
       sidebarWidth: this.sidebarWidth,
       scmPanelWidth: this.scmPanelWidth,
       scmPanelVisible: this.scmPanelVisible,
+      scmPanelOperations: this.scmPanelOperations,
+      localRepositoryStateVersion: this.localRepositoryStateVersion,
       branchDropdownWidth: this.branchDropdownWidth,
       worktreeDropdownWidth: this.worktreeDropdownWidth,
       pushPullButtonWidth: this.pushPullButtonWidth,
@@ -4204,7 +4215,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     // this its row wouldn't know whether the repository has been published.
     const sidebarState = this.localRepositoryStateLookup.get(repository.id)
     if (sidebarState !== undefined) {
-      this.localRepositoryStateLookup.set(repository.id, {
+      this.setSidebarIndicator(repository.id, {
         ...sidebarState,
         remoteName: gitStore.defaultRemote?.name ?? null,
       })
@@ -4272,6 +4283,18 @@ export class AppStore extends TypedBaseStore<IAppState> {
     }
   }
 
+  private setSidebarIndicator(id: number, state: ILocalRepositoryState) {
+    this.localRepositoryStateLookup.set(id, state)
+    this.localRepositoryStateVersion++
+  }
+
+  private deleteSidebarIndicator(id: number) {
+    if (this.localRepositoryStateLookup.delete(id)) {
+      this.localRepositoryStateVersion++
+    }
+    this.scmPanelRemotesLoadedAt.delete(id)
+  }
+
   /**
    * Update the repository sidebar indicator for the repository
    */
@@ -4282,27 +4305,30 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const lookup = this.localRepositoryStateLookup
 
     if (repository.missing) {
-      lookup.delete(repository.id)
+      this.deleteSidebarIndicator(repository.id)
       return
     }
 
     if (status === null) {
-      lookup.delete(repository.id)
+      // Keep the last known row state on a transient `git status` failure
+      // (such as index.lock contention while another tool runs git) instead of
+      // blanking a row that's permanently on screen.
       return
     }
 
-    lookup.set(repository.id, {
+    const existing = lookup.get(repository.id)
+    this.setSidebarIndicator(repository.id, {
       aheadBehind: status.branchAheadBehind || null,
       changedFilesCount: status.workingDirectory.files.length,
       currentBranch: status.currentBranch ?? null,
       currentTip: status.currentTip ?? null,
       hasUpstreamBranch: status.currentUpstreamBranch !== undefined,
-      // These two are comparatively expensive to load so they're refreshed
+      // These are comparatively expensive to load so they're refreshed
       // separately by `updateSidebarRepositoryDetails`. Hold on to whatever we
       // loaded last time around so that the row doesn't flicker.
-      remoteName: lookup.get(repository.id)?.remoteName ?? null,
-      worktrees: lookup.get(repository.id)?.worktrees ?? [],
-      worktreeStatus: lookup.get(repository.id)?.worktreeStatus ?? new Map(),
+      remoteName: existing?.remoteName,
+      worktrees: existing?.worktrees ?? [],
+      worktreeStatus: existing?.worktreeStatus ?? new Map(),
     })
   }
 
@@ -4327,16 +4353,20 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     const gitStore = this.gitStoreCache.get(repository)
 
+    let remotesLoaded = true
     const remotesLoadedAt = this.scmPanelRemotesLoadedAt.get(repository.id)
     if (
       gitStore.defaultRemote === null ||
       remotesLoadedAt === undefined ||
       Date.now() - remotesLoadedAt >= ScmPanelRemotesRefreshInterval
     ) {
-      this.scmPanelRemotesLoadedAt.set(repository.id, Date.now())
-      await gitStore.loadRemotes().catch(e => {
+      try {
+        await gitStore.loadRemotes()
+        this.scmPanelRemotesLoadedAt.set(repository.id, Date.now())
+      } catch (e) {
+        remotesLoaded = false
         log.error(`Could not load remotes for '${repository.path}'`, e)
-      })
+      }
     }
 
     const worktrees = enableWorktreeSupport()
@@ -4353,13 +4383,16 @@ export class AppStore extends TypedBaseStore<IAppState> {
     )
 
     // The repository may have been removed while we were loading.
-    if (lookup.get(repository.id) === undefined) {
+    const latest = lookup.get(repository.id)
+    if (latest === undefined) {
       return
     }
 
-    lookup.set(repository.id, {
-      ...lookup.get(repository.id)!,
-      remoteName: gitStore.defaultRemote?.name ?? null,
+    this.setSidebarIndicator(repository.id, {
+      ...latest,
+      remoteName: remotesLoaded
+        ? gitStore.defaultRemote?.name ?? null
+        : latest.remoteName,
       worktrees,
       worktreeStatus,
     })
@@ -4410,28 +4443,31 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const lookup = this.localRepositoryStateLookup
 
     if (repository.missing) {
-      lookup.delete(repository.id)
+      this.deleteSidebarIndicator(repository.id)
       return
     }
 
     const exists = await pathExists(repository.path)
     if (!exists) {
-      lookup.delete(repository.id)
+      this.deleteSidebarIndicator(repository.id)
       return
     }
 
     const gitStore = this.gitStoreCache.get(repository)
     const status = await gitStore.loadStatus()
     if (status === null) {
-      lookup.delete(repository.id)
+      // Transient git failure (e.g. index.lock); preserve the last known state
+      // instead of clearing the row.
       return
     }
 
     await this.updateSidebarIndicator(repository, status)
     this.emitUpdate()
 
-    await this.updateSidebarRepositoryDetails(repository)
-    this.emitUpdate()
+    if (this.scmPanelVisible) {
+      await this.updateSidebarRepositoryDetails(repository)
+      this.emitUpdate()
+    }
 
     const lastPush = await inferLastPushForRepository(
       this.accounts,
@@ -4455,14 +4491,32 @@ export class AppStore extends TypedBaseStore<IAppState> {
       // Nothing to update if the repository has been removed from the list
       // while we were fetching.
       if (existing !== undefined && fetchedStatus !== null) {
-        lookup.set(repository.id, {
-          // The rest of the fields were already set by
-          // `updateSidebarIndicator()` and `updateSidebarRepositoryDetails()`.
-          ...existing,
-          aheadBehind: fetchedStatus.branchAheadBehind ?? null,
-          changedFilesCount: fetchedStatus.workingDirectory.files.length,
-        })
-        this.emitUpdate()
+        // The fetch updated remote tracking refs shared by every worktree, so
+        // refresh the other worktrees' ahead/behind counts too rather than
+        // leaving them stale until the next pass.
+        const worktreeStatus =
+          this.scmPanelVisible && existing.worktrees.length > 1
+            ? await this.loadOtherWorktreeStatus(
+                repository,
+                existing.worktrees,
+                existing.worktreeStatus
+              )
+            : existing.worktreeStatus
+
+        const latest = lookup.get(repository.id)
+        if (latest !== undefined) {
+          this.setSidebarIndicator(repository.id, {
+            ...latest,
+            aheadBehind: fetchedStatus.branchAheadBehind ?? null,
+            changedFilesCount: fetchedStatus.workingDirectory.files.length,
+            currentBranch: fetchedStatus.currentBranch ?? null,
+            currentTip: fetchedStatus.currentTip ?? null,
+            hasUpstreamBranch:
+              fetchedStatus.currentUpstreamBranch !== undefined,
+            worktreeStatus,
+          })
+          this.emitUpdate()
+        }
       }
     }
   }
@@ -4635,7 +4689,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       // repository's row would never learn about its worktrees.
       const existing = this.localRepositoryStateLookup.get(repository.id)
       if (existing !== undefined) {
-        this.localRepositoryStateLookup.set(repository.id, {
+        this.setSidebarIndicator(repository.id, {
           ...existing,
           worktrees,
         })
@@ -5738,16 +5792,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const current = () =>
       this.repositories.find(r => r.id === repository.id) ?? repository
 
-    const gitStore = this.gitStoreCache.get(current())
-    await gitStore.loadStatus()
-
-    if (gitStore.currentRemote === null) {
-      await gitStore.loadRemotes()
-    }
-
-    // A background fetch is normally done within seconds. Don't wait forever
-    // on one that's stuck; past the deadline the request goes ahead and is
-    // dropped as before.
+    // Wait for any in-flight network operation (like a background fetch)
+    // before loading status/remotes: loading beforehand would both race with
+    // the fetch and be discarded if the fetch refreshed the repository to a
+    // new instance hash. Don't wait forever on a stuck operation; past the
+    // deadline the request goes ahead and is dropped as before.
     const deadline = Date.now() + ScmPanelOperationWaitTimeout
 
     while (
@@ -5757,7 +5806,54 @@ export class AppStore extends TypedBaseStore<IAppState> {
       await new Promise(resolve => window.setTimeout(resolve, 200))
     }
 
-    return current()
+    // Resolve any missing GitHub repository association before populating the
+    // GitStore, so `_pull`/`_push`'s own `withRefreshedGitHubRepository`
+    // doesn't swap in a brand-new Repository instance with an empty cache.
+    return this.withRefreshedGitHubRepository(current(), async target => {
+      const gitStore = this.gitStoreCache.get(target)
+      await gitStore.loadStatus()
+
+      if (gitStore.currentRemote === null) {
+        await gitStore.loadRemotes()
+      }
+
+      return target
+    })
+  }
+
+  /**
+   * Track an active pull or push initiated from a source control panel row.
+   * Held on the store rather than component state so hiding and re-opening the
+   * panel preserves the spinner and never sets state on an unmounted panel.
+   */
+  public async _runScmPanelOperation(
+    rowId: string,
+    operation: ScmRowOperation,
+    run: () => Promise<void>
+  ): Promise<void> {
+    this.setScmPanelOperation(rowId, operation)
+
+    try {
+      await run()
+    } finally {
+      this.setScmPanelOperation(rowId, null)
+    }
+  }
+
+  private setScmPanelOperation(
+    rowId: string,
+    operation: ScmRowOperation | null
+  ) {
+    const next = new Map(this.scmPanelOperations)
+
+    if (operation === null) {
+      next.delete(rowId)
+    } else {
+      next.set(rowId, operation)
+    }
+
+    this.scmPanelOperations = next
+    this.emitUpdate()
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
@@ -6145,35 +6241,19 @@ export class AppStore extends TypedBaseStore<IAppState> {
     // confirmed, and the dialog says what's about to go.
     if (showConfirmationDialog) {
       const repositoryState = this.repositoryStateCache.get(repository)
-      const { changesState, branchesState, aheadBehind } = repositoryState
+      const { changesState, branchesState } = repositoryState
       const { tip } = branchesState
       const upstream = tip.kind === TipState.Valid ? tip.branch.upstream : null
 
-      const removed = await getAheadBehind(
-        repository,
-        revSymmetricDifference(commit.sha, 'HEAD')
-      )
-      const upstreamOnly =
-        upstream !== null
-          ? await getAheadBehind(
-              repository,
-              revSymmetricDifference(commit.sha, upstream)
-            )
-          : null
-
-      // Commits the upstream has beyond the target, less the ones this
-      // branch never had in the first place.
-      const pushedCommitCount = Math.max(
-        (upstreamOnly?.behind ?? 0) - (aheadBehind?.behind ?? 0),
-        0
-      )
+      const { removedCommitCount, pushedCommitCount } =
+        await getResetCommitCounts(repository, commit.sha, upstream)
 
       return this._showPopup({
         type: PopupType.WarningBeforeReset,
         repository,
         commit,
         branchName: tip.kind === TipState.Valid ? tip.branch.name : null,
-        removedCommitCount: removed?.behind ?? 0,
+        removedCommitCount,
         pushedCommitCount,
         hasUncommittedChanges: changesState.workingDirectory.files.length > 0,
       })
@@ -6395,10 +6475,13 @@ export class AppStore extends TypedBaseStore<IAppState> {
    * app is in use, every few minutes while its window is visible behind
    * another app, and not at all while the window can't be seen.
    *
-   * @param refreshNow Whether to also start a pass right away, for when the
-   *                   panel has just come (back) into view.
+   * @param refresh Whether to also start a pass right away (`true`), only if
+   *                the last pass is older than the focus cooldown
+   *                (`'if-stale'`), or not at all (`false`).
    */
-  private updateRepositoryIndicatorCadence(refreshNow: boolean = false) {
+  private updateRepositoryIndicatorCadence(
+    refresh: boolean | 'if-stale' = false
+  ) {
     if (!this.repositoryIndicatorsEnabled) {
       return
     }
@@ -6423,8 +6506,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
       // background, so the updater mustn't stay paused behind it.
       this.repositoryIndicatorUpdater.resume()
 
-      if (refreshNow) {
+      if (refresh === true) {
         this.repositoryIndicatorUpdater.refreshNow()
+      } else if (refresh === 'if-stale') {
+        this.repositoryIndicatorUpdater.refreshNow(ScmPanelFocusRefreshCooldown)
       }
     } else {
       this.repositoryIndicatorUpdater.setRefreshInterval(
@@ -6520,19 +6605,29 @@ export class AppStore extends TypedBaseStore<IAppState> {
     )
 
     // The status the source control panel holds for this repository describes
-    // the worktree we're leaving. File it under that worktree so its row keeps
-    // its ahead/behind until the next indicator pass reloads everything.
+    // the worktree we're leaving. File it under that worktree and swap in any
+    // cached status for the incoming worktree so neither row flickers until
+    // `_refreshRepository` reloads everything.
     const sidebarState = this.localRepositoryStateLookup.get(repository.id)
     if (sidebarState !== undefined && repository.path !== worktree.path) {
-      this.localRepositoryStateLookup.set(repository.id, {
+      const worktreeStatus = new Map(sidebarState.worktreeStatus)
+      worktreeStatus.set(repository.path, {
+        aheadBehind: sidebarState.aheadBehind,
+        changedFilesCount: sidebarState.changedFilesCount,
+      })
+      const incoming = worktreeStatus.get(worktree.path)
+      worktreeStatus.delete(worktree.path)
+
+      this.setSidebarIndicator(repository.id, {
         ...sidebarState,
-        worktreeStatus: new Map(sidebarState.worktreeStatus).set(
-          repository.path,
-          {
-            aheadBehind: sidebarState.aheadBehind,
-            changedFilesCount: sidebarState.changedFilesCount,
-          }
-        ),
+        aheadBehind: incoming?.aheadBehind ?? null,
+        changedFilesCount: incoming?.changedFilesCount ?? 0,
+        currentBranch: worktree.branch
+          ? worktree.branch.replace(/^refs\/heads\//, '')
+          : null,
+        currentTip: worktree.head,
+        hasUpstreamBranch: incoming ? incoming.aheadBehind !== null : false,
+        worktreeStatus,
       })
     }
 
@@ -8468,7 +8563,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       this.repositoryIndicatorUpdater.resume()
 
       if (this.scmPanelVisible) {
-        this.updateRepositoryIndicatorCadence(true)
+        this.updateRepositoryIndicatorCadence('if-stale')
       }
 
       if (this.selectedRepository instanceof Repository) {
@@ -8735,6 +8830,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         this._removeCloningRepository(repository)
       } else {
         await this.repositoriesStore.removeRepository(repository)
+        this.deleteSidebarIndicator(repository.id)
       }
     } catch (err) {
       this.emitError(err)
@@ -8744,7 +8840,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const allRepositories = await this.repositoriesStore.getAll()
     if (allRepositories.length === 0) {
       this._closeFoldout(FoldoutType.Repository)
-    } else {
+    } else if (!this.scmPanelVisible) {
       this._showFoldout({ type: FoldoutType.Repository })
     }
   }

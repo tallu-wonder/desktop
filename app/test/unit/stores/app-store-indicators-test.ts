@@ -171,4 +171,57 @@ describe('AppStore repository indicators', () => {
       repositories
     )
   })
+
+  it('preserves last known sidebar state on transient null status and evicts missing repos', async () => {
+    const repository = new Repository(
+      '/repositories/transient',
+      42,
+      null,
+      false
+    )
+    const missingRepository = new Repository(
+      '/repositories/transient',
+      42,
+      null,
+      true
+    )
+
+    const initialVersion = appStore.getState().localRepositoryStateVersion
+    appStore['setSidebarIndicator'](repository.id, {
+      aheadBehind: { ahead: 1, behind: 2 },
+      changedFilesCount: 3,
+      currentBranch: 'main',
+      currentTip: '0123456789abcdef0123456789abcdef01234567',
+      remoteName: 'origin',
+      hasUpstreamBranch: true,
+      worktrees: [],
+      worktreeStatus: new Map(),
+    })
+
+    const versionAfterSet = appStore.getState().localRepositoryStateVersion
+    assert.equal(versionAfterSet, initialVersion + 1)
+
+    // Transient status failure (status === null) keeps the last known state.
+    await appStore['updateSidebarIndicator'](repository, null)
+    assert.equal(
+      appStore.getState().localRepositoryStateLookup.get(repository.id)
+        ?.currentBranch,
+      'main'
+    )
+    assert.equal(
+      appStore.getState().localRepositoryStateVersion,
+      versionAfterSet
+    )
+
+    // A missing repository is evicted and bumps the version.
+    await appStore['updateSidebarIndicator'](missingRepository, null)
+    assert.equal(
+      appStore.getState().localRepositoryStateLookup.get(repository.id),
+      undefined
+    )
+    assert.equal(
+      appStore.getState().localRepositoryStateVersion,
+      versionAfterSet + 1
+    )
+  })
 })

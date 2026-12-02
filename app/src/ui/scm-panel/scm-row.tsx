@@ -1,6 +1,7 @@
 import * as React from 'react'
 import classNames from 'classnames'
 
+import { ScmRowOperation } from '../../lib/app-state'
 import { Repository } from '../../models/repository'
 import {
   getWorktreeDescription,
@@ -21,7 +22,7 @@ import {
 } from './scm-tree'
 
 /** The git operation currently running for a row, if any. */
-export type ScmRowOperation = 'pull' | 'push'
+export type { ScmRowOperation }
 
 interface IScmRowProps {
   readonly item: ScmListItem
@@ -118,9 +119,7 @@ export class ScmRow extends React.Component<IScmRowProps> {
           />
           <div className="name">
             <HighlightText
-              text={
-                item.worktree.path.split(/[\\/]/).pop() ?? item.worktree.path
-              }
+              text={getWorktreeDisplayName(item.worktree)}
               highlight={this.props.matches.title}
             />
           </div>
@@ -327,16 +326,8 @@ export class ScmRow extends React.Component<IScmRowProps> {
 
   private renderPushAction(item: ScmListItem, repository: Repository) {
     const { operation } = this.props
-    const isUnpublished =
-      item.kind === 'repository' ? item.remoteName === null : false
-
-    // A repository row stands for the main worktree. While the repository is
-    // switched onto a linked one a push would send that worktree's branch, so
-    // it's that worktree's row which offers it.
-    const reason =
-      item.kind === 'repository' && !item.isOnMainWorktree && !isUnpublished
-        ? `${repository.name} is open on one of its worktrees; push from that worktree's row`
-        : null
+    const isUnpublished = item.remoteName === null
+    const reason = describePushAvailability(item)
 
     const label =
       reason ??
@@ -397,13 +388,36 @@ const describeRowName = (item: ScmListItem) =>
 /**
  * Why this row can't be pulled, or `null` when it can. Pull applies to the
  * branch the app has checked out for the repository, so a row that doesn't
- * represent that checkout has nothing to pull.
+ * represent that checkout (or has no remote/upstream or a detached HEAD) has
+ * nothing to pull.
+ *
+ * Exported for testing.
  */
-const describePullAvailability = (item: ScmListItem): string | null => {
+export const describePullAvailability = (item: ScmListItem): string | null => {
   if (item.kind === 'worktree') {
-    return item.isCurrentWorktree
-      ? null
-      : `Open the ${getWorktreeDisplayName(item.worktree)} worktree to pull it`
+    if (!item.isCurrentWorktree) {
+      return `Open the ${getWorktreeDisplayName(
+        item.worktree
+      )} worktree to pull it`
+    }
+
+    if (item.worktree.isDetached) {
+      return `${getWorktreeDisplayName(
+        item.worktree
+      )} has a detached HEAD and nothing to pull into`
+    }
+
+    if (item.remoteName === null) {
+      return `${item.parentRepository.name} has not been published yet`
+    }
+
+    if (!item.hasUpstreamBranch) {
+      return `${getWorktreeDescription(
+        item.worktree
+      )} has no tracked branch to pull from`
+    }
+
+    return null
   }
 
   if (!item.isOnMainWorktree) {
@@ -414,10 +428,50 @@ const describePullAvailability = (item: ScmListItem): string | null => {
     return `${item.repository.name} has a detached HEAD and nothing to pull into`
   }
 
-  if (item.remoteName !== null && !item.hasUpstreamBranch) {
-    return `${
-      item.ref ?? item.repository.name
-    } has no tracked branch to pull from`
+  if (item.remoteName === null) {
+    return `${item.repository.name} has not been published yet`
+  }
+
+  if (item.ref !== null && !item.hasUpstreamBranch) {
+    return `${item.ref} has no tracked branch to pull from`
+  }
+
+  return null
+}
+
+/**
+ * Why this row can't be pushed (or published), or `null` when it can.
+ *
+ * Exported for testing.
+ */
+export const describePushAvailability = (item: ScmListItem): string | null => {
+  const isUnpublished = item.remoteName === null
+
+  if (item.kind === 'worktree') {
+    if (!item.isCurrentWorktree) {
+      return `Open the ${getWorktreeDisplayName(
+        item.worktree
+      )} worktree to push it`
+    }
+
+    if (!isUnpublished && item.worktree.isDetached) {
+      return `${getWorktreeDisplayName(
+        item.worktree
+      )} has a detached HEAD and cannot be pushed`
+    }
+
+    return null
+  }
+
+  // A repository row stands for the main worktree. While the repository is
+  // switched onto a linked one a push would send that worktree's branch, so
+  // it's that worktree's row which offers it.
+  if (!item.isOnMainWorktree && !isUnpublished) {
+    return `${item.repository.name} is open on one of its worktrees; push from that worktree's row`
+  }
+
+  if (!isUnpublished && item.ref !== null && item.refIsDetached) {
+    return `${item.repository.name} has a detached HEAD and cannot be pushed`
   }
 
   return null

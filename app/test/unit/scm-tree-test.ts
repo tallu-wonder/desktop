@@ -7,6 +7,10 @@ import {
   getExpandableRepositoryIds,
   ScmListItem,
 } from '../../src/ui/scm-panel/scm-tree'
+import {
+  describePullAvailability,
+  describePushAvailability,
+} from '../../src/ui/scm-panel/scm-row'
 
 const worktree = (
   path: string,
@@ -27,15 +31,17 @@ const stateFor = (
   currentBranch: string | null = 'main',
   aheadBehind: ILocalRepositoryState['aheadBehind'] = null,
   changedFilesCount = 0,
-  worktreeStatus: ILocalRepositoryState['worktreeStatus'] = new Map()
+  worktreeStatus: ILocalRepositoryState['worktreeStatus'] = new Map(),
+  remoteName: ILocalRepositoryState['remoteName'] = 'origin',
+  hasUpstreamBranch = true
 ): ILocalRepositoryState => ({
   worktreeStatus,
   aheadBehind,
   changedFilesCount,
   currentBranch,
   currentTip: '0123456789abcdef0123456789abcdef01234567',
-  remoteName: 'origin',
-  hasUpstreamBranch: true,
+  remoteName,
+  hasUpstreamBranch,
   worktrees,
 })
 
@@ -269,5 +275,141 @@ describe('source control panel tree', () => {
       [...getExpandableRepositoryIds([alpha, bravo], lookup)],
       [1]
     )
+  })
+
+  it('distinguishes unloaded remotes (undefined) from unpublished repositories (null)', () => {
+    const alpha = repo('/repos/alpha', 1)
+
+    const [unloaded] = rows([alpha], new Map())
+    assert.ok(unloaded.kind === 'repository')
+    assert.equal(unloaded.remoteName, undefined)
+    assert.equal(describePushAvailability(unloaded), null)
+
+    const [unpublished] = rows(
+      [alpha],
+      new Map([[1, stateFor([main], 'main', null, 0, new Map(), null, false)]])
+    )
+    assert.ok(unpublished.kind === 'repository')
+    assert.equal(unpublished.remoteName, null)
+    assert.ok(describePullAvailability(unpublished) !== null)
+    assert.equal(describePushAvailability(unpublished), null)
+  })
+
+  it('gates pull and push availability on repository and worktree rows', () => {
+    const detachedMain = worktree('/repos/alpha', 'main', null)
+    const detachedLinked = worktree('/worktrees/alpha-detached', 'linked', null)
+
+    // Published repo on main with upstream -> both enabled.
+    const [okRepo] = rows(
+      [repo('/repos/alpha', 1)],
+      new Map([
+        [1, stateFor([main], 'main', null, 0, new Map(), 'origin', true)],
+      ])
+    )
+    assert.equal(describePullAvailability(okRepo), null)
+    assert.equal(describePushAvailability(okRepo), null)
+
+    // Published repo on main without upstream -> pull disabled, push enabled.
+    const [noUpstreamRepo] = rows(
+      [repo('/repos/alpha', 1)],
+      new Map([
+        [1, stateFor([main], 'topic', null, 0, new Map(), 'origin', false)],
+      ])
+    )
+    assert.ok(describePullAvailability(noUpstreamRepo) !== null)
+    assert.equal(describePushAvailability(noUpstreamRepo), null)
+
+    // Detached HEAD on main -> both pull and push disabled.
+    const [detachedRepo] = rows(
+      [repo('/repos/alpha', 1)],
+      new Map([
+        [
+          1,
+          stateFor([detachedMain], null, null, 0, new Map(), 'origin', false),
+        ],
+      ])
+    )
+    assert.ok(describePullAvailability(detachedRepo) !== null)
+    assert.ok(describePushAvailability(detachedRepo) !== null)
+
+    // Active linked worktree with detached HEAD -> both disabled.
+    const [, activeDetachedWt] = rows(
+      [repo(detachedLinked.path, 1, main.path)],
+      new Map([
+        [
+          1,
+          stateFor(
+            [main, detachedLinked],
+            null,
+            null,
+            0,
+            new Map(),
+            'origin',
+            false
+          ),
+        ],
+      ])
+    )
+    assert.ok(activeDetachedWt.kind === 'worktree')
+    assert.ok(describePullAvailability(activeDetachedWt) !== null)
+    assert.ok(describePushAvailability(activeDetachedWt) !== null)
+
+    // Active linked worktree without upstream -> pull disabled, push enabled.
+    const [, activeNoUpstreamWt] = rows(
+      [repo(linked.path, 1, main.path)],
+      new Map([
+        [
+          1,
+          stateFor(
+            [main, linked],
+            'feature',
+            null,
+            0,
+            new Map(),
+            'origin',
+            false
+          ),
+        ],
+      ])
+    )
+    assert.ok(activeNoUpstreamWt.kind === 'worktree')
+    assert.ok(describePullAvailability(activeNoUpstreamWt) !== null)
+    assert.equal(describePushAvailability(activeNoUpstreamWt), null)
+
+    // Active linked worktree on unpublished repo -> pull disabled, publish enabled.
+    const [, activeUnpublishedWt] = rows(
+      [repo(linked.path, 1, main.path)],
+      new Map([
+        [
+          1,
+          stateFor([main, linked], 'feature', null, 0, new Map(), null, false),
+        ],
+      ])
+    )
+    assert.ok(activeUnpublishedWt.kind === 'worktree')
+    assert.ok(describePullAvailability(activeUnpublishedWt) !== null)
+    assert.equal(describePushAvailability(activeUnpublishedWt), null)
+
+    // Active linked worktree with upstream -> both enabled.
+    const [, activeTrackingWt] = rows(
+      [repo(linked.path, 1, main.path)],
+      new Map([
+        [
+          1,
+          stateFor(
+            [main, linked],
+            'feature',
+            null,
+            0,
+            new Map(),
+            'origin',
+            true
+          ),
+        ],
+      ])
+    )
+    assert.ok(activeTrackingWt.kind === 'worktree')
+    assert.equal(describePullAvailability(activeTrackingWt), null)
+    assert.equal(describePushAvailability(activeTrackingWt), null)
   })
 })

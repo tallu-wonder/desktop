@@ -23,6 +23,7 @@ import {
   MultiCommitOperationConflictState,
   IMultiCommitOperationState,
   CommitOptions,
+  ScmRowOperation,
 } from '../../lib/app-state'
 import { assertNever, fatalError } from '../../lib/fatal-error'
 import {
@@ -1020,13 +1021,20 @@ export class Dispatcher {
   }
 
   /**
-   * Get a repository ready for a pull or push asked for from the source
-   * control panel. Resolves with the instance to run the operation against.
+   * Run a pull or push initiated from a source control panel row, preparing
+   * the repository and tracking row progress in the app store.
    */
-  public prepareForScmPanelOperation(
+  public runScmPanelOperation(
+    rowId: string,
+    operation: ScmRowOperation,
     repository: Repository
-  ): Promise<Repository> {
-    return this.appStore._prepareForScmPanelOperation(repository)
+  ): Promise<void> {
+    return this.appStore._runScmPanelOperation(rowId, operation, async () => {
+      const target = await this.appStore._prepareForScmPanelOperation(
+        repository
+      )
+      return operation === 'pull' ? this.pull(target) : this.push(target)
+    })
   }
 
   /** Show or hide the source control panel. */

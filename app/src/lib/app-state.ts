@@ -90,6 +90,9 @@ export type PossibleSelections =
   | { type: SelectionType.MissingRepository; repository: Repository }
 
 /** All of the shared app state. */
+/** The git operation currently running for a source control panel row. */
+export type ScmRowOperation = 'pull' | 'push'
+
 export interface IAppState {
   readonly accounts: ReadonlyArray<Account>
   /**
@@ -217,6 +220,16 @@ export interface IAppState {
 
   /** Whether the source control panel is shown alongside the repository. */
   readonly scmPanelVisible: boolean
+
+  /** Active pull/push operations kicked off from the source control panel, keyed by row id. */
+  readonly scmPanelOperations: ReadonlyMap<string, ScmRowOperation>
+
+  /**
+   * Incremented whenever `localRepositoryStateLookup` is mutated in place so
+   * memoized views (such as the source control panel) know when to rebuild
+   * without cloning the map on every write.
+   */
+  readonly localRepositoryStateVersion: number
 
   /** The width of the resizable push/pull button in the toolbar. */
   readonly pushPullButtonWidth: IConstrainedValue

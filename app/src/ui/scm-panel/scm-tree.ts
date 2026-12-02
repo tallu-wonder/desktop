@@ -45,7 +45,7 @@ export interface IScmRepositoryItem extends IFilterListItem {
   /** Whether `ref` is a shortened SHA rather than a branch name. */
   readonly refIsDetached: boolean
 
-  readonly remoteName: string | null
+  readonly remoteName: string | null | undefined
   readonly hasUpstreamBranch: boolean
 
   /** The linked worktrees which are rendered as children of this row. */
@@ -95,6 +95,12 @@ export interface IScmWorktreeItem extends IFilterListItem {
    */
   readonly aheadBehind: IAheadBehind | null
   readonly changedFilesCount: number
+
+  /** The parent repository's default remote, `null` if unpublished, `undefined` until loaded. */
+  readonly remoteName: string | null | undefined
+
+  /** Whether this worktree's checked-out branch tracks an upstream branch. */
+  readonly hasUpstreamBranch: boolean
 }
 
 export type ScmListItem = IScmRepositoryItem | IScmWorktreeItem
@@ -148,7 +154,7 @@ const emptyState: ILocalRepositoryState = {
   changedFilesCount: 0,
   currentBranch: null,
   currentTip: null,
-  remoteName: null,
+  remoteName: undefined,
   hasUpstreamBranch: false,
   worktrees: [],
   worktreeStatus: new Map(),
@@ -311,6 +317,8 @@ function toRows(
     const isCurrentWorktree =
       normalizePath(repository.path) === normalizePath(worktree.path)
 
+    const status = isCurrentWorktree ? currentStatus : statusOf(worktree)
+
     return {
       kind: 'worktree',
       text: [
@@ -321,7 +329,11 @@ function toRows(
       parentRepository: repository,
       worktree,
       isCurrentWorktree,
-      ...(isCurrentWorktree ? currentStatus : statusOf(worktree)),
+      ...status,
+      remoteName: state.remoteName,
+      hasUpstreamBranch: isCurrentWorktree
+        ? state.hasUpstreamBranch
+        : status.aheadBehind !== null,
     }
   })
 

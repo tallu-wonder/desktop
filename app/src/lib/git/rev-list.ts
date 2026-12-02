@@ -214,3 +214,56 @@ export async function doMergeCommitsExistAfterCommit(
     successExitCodes: new Set([0, 128]),
   }).then(x => x.stdout.length > 0)
 }
+
+/**
+ * Count how many commits resetting `HEAD` to `targetSha` takes off the current
+ * branch, and how many of those are already reachable from `upstream`.
+ *
+ * Queries the commit graph directly via `git rev-list --count` instead of
+ * subtracting cached ahead/behind counts, so the result stays accurate for
+ * merges, diverged histories, and stale or missing ahead/behind state.
+ */
+export async function getResetCommitCounts(
+  repository: Repository,
+  targetSha: string,
+  upstream: string | null
+): Promise<{
+  readonly removedCommitCount: number
+  readonly pushedCommitCount: number
+}> {
+  const count = async (revs: ReadonlyArray<string>): Promise<number | null> => {
+    const result = await git(
+      ['rev-list', '--count', '--end-of-options', ...revs, '--'],
+      repository.path,
+      'getResetCommitCounts',
+      { expectedErrors: new Set([GitError.BadRevision]) }
+    )
+
+    if (result.gitError === GitError.BadRevision) {
+      return null
+    }
+
+    const parsed = parseInt(result.stdout.trim(), 10)
+    return isNaN(parsed) ? null : parsed
+  }
+
+  const removedCommitCount = (await count(['HEAD', `^${targetSha}`])) ?? 0
+
+  if (removedCommitCount === 0 || upstream === null) {
+    return { removedCommitCount, pushedCommitCount: 0 }
+  }
+
+  // Commits being removed from HEAD that are NOT reachable from upstream.
+  const unpushedCommitCount = await count([
+    'HEAD',
+    `^${targetSha}`,
+    `^${upstream}`,
+  ])
+
+  const pushedCommitCount =
+    unpushedCommitCount !== null
+      ? Math.max(removedCommitCount - unpushedCommitCount, 0)
+      : 0
+
+  return { removedCommitCount, pushedCommitCount }
+}
