@@ -182,6 +182,7 @@ export class ScmRow extends React.Component<IScmRowProps> {
         ariaLabel={label}
         tooltip={label}
         ariaExpanded={item.isExpanded}
+        onMouseDown={this.stopPropagation}
         onClick={this.onTwistieClick}
       >
         <Octicon
@@ -311,6 +312,7 @@ export class ScmRow extends React.Component<IScmRowProps> {
           className="action overflow"
           ariaLabel="More actions"
           tooltip="More actions"
+          onMouseDown={this.stopPropagation}
           onClick={this.onOverflowClick}
         >
           <Octicon symbol={octicons.kebabHorizontal} />
@@ -341,6 +343,7 @@ export class ScmRow extends React.Component<IScmRowProps> {
         ariaLabel={label}
         tooltip={label}
         disabled={disabled}
+        onMouseDown={this.stopPropagation}
         onClick={this.onPullClick}
       >
         <Octicon
@@ -370,6 +373,7 @@ export class ScmRow extends React.Component<IScmRowProps> {
         ariaLabel={label}
         tooltip={label}
         disabled={reason !== null || operation !== null}
+        onMouseDown={this.stopPropagation}
         onClick={this.onPushClick}
       >
         <Octicon
@@ -378,6 +382,10 @@ export class ScmRow extends React.Component<IScmRowProps> {
         />
       </Button>
     )
+  }
+
+  private stopPropagation = (event: React.MouseEvent<HTMLElement>) => {
+    event.stopPropagation()
   }
 
   private onTwistieClick = (event: React.MouseEvent<HTMLButtonElement>) => {
