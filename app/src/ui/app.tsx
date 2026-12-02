@@ -280,6 +280,7 @@ export class App extends React.Component<IAppProps, IAppState> {
   private updateIntervalHandle?: number
 
   private repositoryViewRef = React.createRef<RepositoryView>()
+  private scmPanelRef = React.createRef<ScmPanel>()
 
   /**
    * Gets a value indicating whether or not we're currently showing a
@@ -940,8 +941,10 @@ export class App extends React.Component<IAppProps, IAppState> {
   }
 
   private chooseRepository() {
-    // See renderRepositoryToolbarButton: the panel owns repository selection.
+    // When the source control panel is open, Cmd/Ctrl+T focuses its filter
+    // input instead of opening the disabled repository dropdown.
     if (this.state.scmPanelVisible) {
+      this.scmPanelRef.current?.focusFilter()
       return
     }
 
@@ -3391,6 +3394,7 @@ export class App extends React.Component<IAppProps, IAppState> {
         description="Source control panel"
       >
         <ScmPanel
+          ref={this.scmPanelRef}
           dispatcher={this.props.dispatcher}
           repositories={this.state.repositories}
           selectedRepository={this.getSelectedRepositoryish()}

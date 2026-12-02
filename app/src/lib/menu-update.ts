@@ -449,10 +449,11 @@ function getNoRepositoriesBuilder(state: IAppState): MenuStateBuilder {
   // without any repositories.
   menuStateBuilder.setEnabled('toggle-scm-panel', state.repositories.length > 0)
 
-  // The repository and worktree foldouts duplicate the source control panel,
-  // so they're unavailable (like their toolbar buttons) while it's open.
+  // The worktree foldout duplicates the source control panel, so it's
+  // unavailable (like its toolbar button) while the panel is open.
+  // `show-repository-list` (Cmd/Ctrl+T) stays enabled and focuses the panel's
+  // filter input instead of opening the dropdown.
   if (state.scmPanelVisible) {
-    menuStateBuilder.disable('show-repository-list')
     menuStateBuilder.disable('show-worktrees-list')
   }
 

@@ -12,6 +12,7 @@ import {
 } from '../../lib/local-storage'
 import { showContextualMenu, IMenuItem } from '../../lib/menu-item'
 import { assertNever } from '../../lib/fatal-error'
+import { shell } from '../../lib/app-shell'
 import { Dispatcher } from '../dispatcher'
 import { Button } from '../lib/button'
 import { Octicon } from '../octicons'
@@ -27,6 +28,7 @@ import { generateRepositoryListContextMenu } from '../repositories-list/reposito
 import { generateWorktreeContextMenuItems } from '../worktrees/worktree-list-item-context-menu'
 import {
   buildScmTree,
+  filterScmItems,
   getActionRepository,
   getExpandableRepositoryIds,
   IScmRepositoryItem,
@@ -106,6 +108,9 @@ export class ScmPanel extends React.PureComponent<
   IScmPanelProps,
   IScmPanelState
 > {
+  private filterListRef =
+    React.createRef<SectionFilterList<ScmListItem, RepositoryListGroup>>()
+
   private getTreeGroups = memoizeOne(
     (
       repositories: ReadonlyArray<Repositoryish>,
@@ -145,6 +150,11 @@ export class ScmPanel extends React.PureComponent<
       collapsedRepositoryIds: new Set(getNumberArray(collapsedRepositoriesKey)),
       selectedItem: null,
     }
+  }
+
+  /** Focus the panel's filter input and select its contents. */
+  public focusFilter() {
+    this.filterListRef.current?.focusFilter()
   }
 
   public componentDidUpdate(prevProps: IScmPanelProps) {
@@ -195,6 +205,9 @@ export class ScmPanel extends React.PureComponent<
           </Button>
         </div>
         <SectionFilterList<ScmListItem, RepositoryListGroup>
+          ref={this.filterListRef}
+          autoFocusFilter={false}
+          filterItems={filterScmItems}
           rowHeight={RowHeight}
           selectedItem={selectedItem}
           filterText={this.state.filterText}
@@ -328,12 +341,44 @@ export class ScmPanel extends React.PureComponent<
     }
   }
 
-  /** Left/right arrows collapse and expand a repository's worktrees. */
+  /**
+   * Left/right arrows collapse and expand a repository's worktrees; left arrow
+   * on a worktree jumps selection back to its parent repository row.
+   */
   private onRowKeyDown = (
     item: ScmListItem,
     event: React.KeyboardEvent<any>
   ) => {
-    if (item.kind !== 'repository' || item.linkedWorktrees.length === 0) {
+    if (item.kind === 'worktree') {
+      if (event.key === 'ArrowLeft') {
+        const groups = this.getTreeGroups(
+          this.props.repositories,
+          this.props.localRepositoryStateLookup,
+          this.props.localRepositoryStateVersion,
+          this.state.expandAll,
+          this.state.expandedRepositoryIds,
+          this.state.collapsedRepositoryIds,
+          this.state.filterText.length > 0
+        )
+
+        for (const group of groups) {
+          const parent = group.items.find(
+            i =>
+              i.kind === 'repository' &&
+              i.repository.id === item.parentRepository.id
+          )
+          if (parent !== undefined) {
+            event.preventDefault()
+            this.setState({ selectedItem: parent })
+            return
+          }
+        }
+      }
+
+      return
+    }
+
+    if (item.linkedWorktrees.length === 0) {
       return
     }
 
@@ -494,27 +539,61 @@ export class ScmPanel extends React.PureComponent<
         path: item.worktree.path,
         isMainWorktree: item.worktree.type === 'main',
         isLocked: item.worktree.isLocked,
+        isPrunable: item.worktree.isPrunable,
+        shellLabel: this.props.shellLabel,
+        externalEditorLabel: this.props.externalEditorLabel,
+        onOpenInShell: this.onOpenPathInShell,
+        onShowInFileManager: this.onShowPathInFileManager,
+        onOpenInExternalEditor: this.onOpenPathInExternalEditor,
         onRenameWorktree: this.onRenameWorktree(item.parentRepository),
         onRemoveWorktree: this.onRemoveWorktree(item.parentRepository),
       })
     }
 
+    // A repository row represents the main worktree even while Desktop is
+    // switched onto one of its linked worktrees, so path-based actions target
+    // the main worktree path rather than the active linked worktree.
+    const mainWorktreePath =
+      !item.isOnMainWorktree && item.mainWorktree !== null
+        ? item.mainWorktree.path
+        : undefined
+
     return generateRepositoryListContextMenu({
       repository: item.repository,
+      repositoryName: item.displayName,
+      repositoryPath: mainWorktreePath,
       shellLabel: this.props.shellLabel,
       externalEditorLabel: this.props.externalEditorLabel,
       askForConfirmationOnRemoveRepository:
         this.props.askForConfirmationOnRemoveRepository,
       onViewOnGitHub: this.props.onViewOnGitHub,
-      onOpenInShell: this.props.onOpenInShell,
-      onShowRepository: this.props.onShowRepository,
-      onOpenInExternalEditor: this.props.onOpenInExternalEditor,
+      onOpenInShell:
+        mainWorktreePath !== undefined
+          ? () => this.onOpenPathInShell(mainWorktreePath)
+          : this.props.onOpenInShell,
+      onShowRepository:
+        mainWorktreePath !== undefined
+          ? () => this.onShowPathInFileManager(mainWorktreePath)
+          : this.props.onShowRepository,
+      onOpenInExternalEditor:
+        mainWorktreePath !== undefined
+          ? () => this.onOpenPathInExternalEditor(mainWorktreePath)
+          : this.props.onOpenInExternalEditor,
       onRemoveRepository: this.props.onRemoveRepository,
       onChangeRepositoryAlias: this.onChangeRepositoryAlias,
       onRemoveRepositoryAlias: this.onRemoveRepositoryAlias,
       onCreateWorktree: this.onCreateWorktree,
     })
   }
+
+  private onOpenPathInShell = (path: string) =>
+    this.props.dispatcher.openShell(path)
+
+  private onShowPathInFileManager = (path: string) =>
+    shell.showFolderContents(path)
+
+  private onOpenPathInExternalEditor = (path: string) =>
+    this.props.dispatcher.openInExternalEditor(path)
 
   private onRenameWorktree =
     (repository: Repository) => (worktreePath: string) =>

@@ -70,12 +70,13 @@ export class ScmRow extends React.Component<IScmRowProps> {
   }
 
   private renderRepositoryRow(item: IScmRepositoryItem) {
-    const { repository, needsDisambiguation } = item
+    const { repository, displayName, needsDisambiguation } = item
     const gitHubRepo =
       repository instanceof Repository ? repository.gitHubRepository : null
     const alias = repository instanceof Repository ? repository.alias : null
     const prefix =
       needsDisambiguation && gitHubRepo ? `${gitHubRepo.owner.login}/` : null
+    const fullName = prefix ? `${prefix}${displayName}` : displayName
 
     return (
       <div className="scm-row scm-repository-row">
@@ -85,13 +86,18 @@ export class ScmRow extends React.Component<IScmRowProps> {
             className="row-icon"
             symbol={iconForRepository(repository)}
           />
-          <div className={classNames('name', { alias: alias !== null })}>
+          <TooltippedContent
+            className={classNames('name', { alias: alias !== null })}
+            tagName="div"
+            tooltip={fullName}
+            onlyWhenOverflowed={true}
+          >
             {prefix && <span className="prefix">{prefix}</span>}
             <HighlightText
-              text={alias ?? repository.name}
+              text={displayName}
               highlight={this.props.matches.title}
             />
-          </div>
+          </TooltippedContent>
         </div>
         <div className="row-ref">
           {this.renderRef(item.ref, item.refIsDetached)}
@@ -105,6 +111,8 @@ export class ScmRow extends React.Component<IScmRowProps> {
   }
 
   private renderWorktreeRow(item: IScmWorktreeItem) {
+    const worktreeName = getWorktreeDisplayName(item.worktree)
+
     return (
       <div className="scm-row scm-worktree-row">
         <div className="row-name">
@@ -117,17 +125,23 @@ export class ScmRow extends React.Component<IScmRowProps> {
                 : octicons.gitBranch
             }
           />
-          <div className="name">
+          <TooltippedContent
+            className="name"
+            tagName="div"
+            tooltip={worktreeName}
+            onlyWhenOverflowed={true}
+          >
             <HighlightText
-              text={getWorktreeDisplayName(item.worktree)}
+              text={worktreeName}
               highlight={this.props.matches.title}
             />
-          </div>
+          </TooltippedContent>
         </div>
         <div className="row-ref">
           {this.renderRef(
             getWorktreeDescription(item.worktree),
-            item.worktree.isDetached
+            item.worktree.isDetached,
+            this.props.matches.subtitle
           )}
         </div>
         <div className="row-trailing">
@@ -160,9 +174,7 @@ export class ScmRow extends React.Component<IScmRowProps> {
 
     const label = `${
       item.isExpanded ? 'Hide' : 'Show'
-    } ${count} linked worktree${count === 1 ? '' : 's'} in ${
-      item.repository.name
-    }`
+    } ${count} linked worktree${count === 1 ? '' : 's'} in ${item.displayName}`
 
     return (
       <Button
@@ -181,7 +193,11 @@ export class ScmRow extends React.Component<IScmRowProps> {
     )
   }
 
-  private renderRef(ref: string | null, isDetached: boolean = false) {
+  private renderRef(
+    ref: string | null,
+    isDetached: boolean = false,
+    highlight?: ReadonlyArray<number>
+  ) {
     if (ref === null) {
       return null
     }
@@ -191,7 +207,18 @@ export class ScmRow extends React.Component<IScmRowProps> {
         <Octicon
           symbol={isDetached ? octicons.gitCommit : octicons.gitBranch}
         />
-        <span className="ref-name">{ref}</span>
+        <TooltippedContent
+          className="ref-name"
+          tagName="div"
+          tooltip={ref}
+          onlyWhenOverflowed={true}
+        >
+          {highlight !== undefined && highlight.length > 0 ? (
+            <HighlightText text={ref} highlight={highlight} />
+          ) : (
+            ref
+          )}
+        </TooltippedContent>
       </div>
     )
   }
@@ -332,7 +359,9 @@ export class ScmRow extends React.Component<IScmRowProps> {
     const label =
       reason ??
       (isUnpublished
-        ? `Publish ${repository.name}`
+        ? `Publish ${
+            item.kind === 'repository' ? item.displayName : repository.name
+          }`
         : `Push ${describeRowName(item)}`)
 
     return (
@@ -382,7 +411,7 @@ export class ScmRow extends React.Component<IScmRowProps> {
 /** The name to use for a row in an action's label. */
 const describeRowName = (item: ScmListItem) =>
   item.kind === 'repository'
-    ? item.repository.name
+    ? item.displayName
     : getWorktreeDisplayName(item.worktree)
 
 /**
@@ -421,15 +450,15 @@ export const describePullAvailability = (item: ScmListItem): string | null => {
   }
 
   if (!item.isOnMainWorktree) {
-    return `${item.repository.name} is open on one of its worktrees; select it to pull its main worktree`
+    return `${item.displayName} is open on one of its worktrees; select it to pull its main worktree`
   }
 
   if (item.ref !== null && item.refIsDetached) {
-    return `${item.repository.name} has a detached HEAD and nothing to pull into`
+    return `${item.displayName} has a detached HEAD and nothing to pull into`
   }
 
   if (item.remoteName === null) {
-    return `${item.repository.name} has not been published yet`
+    return `${item.displayName} has not been published yet`
   }
 
   if (item.ref !== null && !item.hasUpstreamBranch) {
@@ -467,11 +496,11 @@ export const describePushAvailability = (item: ScmListItem): string | null => {
   // switched onto a linked one a push would send that worktree's branch, so
   // it's that worktree's row which offers it.
   if (!item.isOnMainWorktree && !isUnpublished) {
-    return `${item.repository.name} is open on one of its worktrees; push from that worktree's row`
+    return `${item.displayName} is open on one of its worktrees; push from that worktree's row`
   }
 
   if (!isUnpublished && item.ref !== null && item.refIsDetached) {
-    return `${item.repository.name} has a detached HEAD and cannot be pushed`
+    return `${item.displayName} has a detached HEAD and cannot be pushed`
   }
 
   return null

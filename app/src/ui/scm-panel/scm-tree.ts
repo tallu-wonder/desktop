@@ -1,3 +1,5 @@
+import * as Path from 'path'
+
 import { Repository, ILocalRepositoryState } from '../../models/repository'
 import { CloningRepository } from '../../models/cloning-repository'
 import {
@@ -8,6 +10,8 @@ import {
 } from '../../models/worktree'
 import { shortenSHA } from '../../models/commit'
 import { IAheadBehind } from '../../models/branch'
+import { caseInsensitiveCompare } from '../../lib/compare'
+import { IMatch, match } from '../../lib/fuzzy-find'
 import { IFilterListGroup, IFilterListItem } from '../lib/filter-list'
 import {
   groupRepositories,
@@ -22,6 +26,12 @@ export interface IScmRepositoryItem extends IFilterListItem {
   readonly text: ReadonlyArray<string>
   readonly id: string
   readonly repository: Repositoryish
+  /**
+   * The name shown for the repository row. Matches `alias ?? repository.name`
+   * except for a non-GitHub repository switched onto a linked worktree, where
+   * it keeps the main worktree's name so the row doesn't rename itself.
+   */
+  readonly displayName: string
   readonly needsDisambiguation: boolean
 
   /**
@@ -182,17 +192,79 @@ export function buildScmTree(
   // their owner, which reads as noise in a list that's always on screen.
   const groups = groupRepositories(repositories, localRepositoryStateLookup, [])
 
-  return groups.map(group => ({
-    identifier: group.identifier,
-    items: group.items.flatMap(item =>
-      toRows(
-        item,
-        localRepositoryStateLookup,
-        isRepositoryExpanded,
-        isFiltering
+  return groups.map(group => {
+    // Re-sort by each row's stable displayName so a non-GitHub repository
+    // doesn't jump alphabetically when switched onto a linked worktree.
+    const sortedItems = group.items
+      .map(item =>
+        toRows(
+          item,
+          localRepositoryStateLookup,
+          isRepositoryExpanded,
+          isFiltering
+        )
       )
-    ),
-  }))
+      .sort(([a], [b]) =>
+        caseInsensitiveCompare(
+          a.kind === 'repository' ? a.displayName : a.id,
+          b.kind === 'repository' ? b.displayName : b.id
+        )
+      )
+      .flat()
+
+    return {
+      identifier: group.identifier,
+      items: sortedItems,
+    }
+  })
+}
+
+/**
+ * Filter a group's SCM tree rows while keeping parent repository rows visible
+ * whenever one of their worktrees matches, and preserving parent-before-child
+ * tree ordering. Context-only parent rows get `score: 0` and empty highlights
+ * so keyboard selection prefers actual matches.
+ */
+export function filterScmItems(
+  filterText: string,
+  items: ReadonlyArray<ScmListItem>
+): ReadonlyArray<IMatch<ScmListItem>> {
+  const matches = match(filterText, items, item => item.text)
+
+  if (matches.length === 0) {
+    return []
+  }
+
+  const matchById = new Map<string, IMatch<ScmListItem>>()
+  const matchedParentIds = new Set<number>()
+
+  for (const m of matches) {
+    matchById.set(m.item.id, m)
+    if (m.item.kind === 'worktree') {
+      matchedParentIds.add(m.item.parentRepository.id)
+    }
+  }
+
+  const result = new Array<IMatch<ScmListItem>>()
+
+  for (const item of items) {
+    const directMatch = matchById.get(item.id)
+
+    if (directMatch !== undefined) {
+      result.push(directMatch)
+    } else if (
+      item.kind === 'repository' &&
+      matchedParentIds.has(item.repository.id)
+    ) {
+      result.push({
+        item,
+        score: 0,
+        matches: { title: [], subtitle: [] },
+      })
+    }
+  }
+
+  return result
 }
 
 const normalizePath = (path: string) => path.replace(/[\\/]+$/, '')
@@ -258,6 +330,39 @@ const describeMainWorktree = (
   )
 }
 
+/**
+ * Stable display name for a repository row. For a non-GitHub repository
+ * without an alias, switching onto a linked worktree changes `repository.path`
+ * (and therefore `repository.name`); keep the main worktree's name instead so
+ * the parent row doesn't rename itself to its active child.
+ */
+const getRepositoryDisplayName = (
+  repository: Repositoryish,
+  mainWorktree: WorktreeEntry | undefined,
+  isOnMainWorktree: boolean
+): string => {
+  if (repository instanceof Repository) {
+    if (repository.alias !== null) {
+      return repository.alias
+    }
+
+    if (repository.gitHubRepository !== null) {
+      return repository.name
+    }
+
+    if (!isOnMainWorktree) {
+      if (mainWorktree !== undefined) {
+        return getWorktreeDisplayName(mainWorktree)
+      }
+      if (repository.mainWorktreePath !== undefined) {
+        return Path.basename(repository.mainWorktreePath)
+      }
+    }
+  }
+
+  return repository.name
+}
+
 function toRows(
   item: IRepositoryListItem,
   localRepositoryStateLookup: ReadonlyMap<number, ILocalRepositoryState>,
@@ -269,6 +374,12 @@ function toRows(
   const { mainWorktree, linkedWorktrees, isOnMainWorktree } = describeWorktrees(
     repository,
     state
+  )
+
+  const displayName = getRepositoryDisplayName(
+    repository,
+    mainWorktree,
+    isOnMainWorktree
   )
 
   // The repository's own status describes whichever worktree it's on; the
@@ -289,9 +400,16 @@ function toRows(
 
   const repositoryRow: IScmRepositoryItem = {
     kind: 'repository',
-    text: item.text,
+    text:
+      displayName !==
+      (repository instanceof Repository && repository.alias !== null
+        ? repository.alias
+        : repository.name)
+        ? [displayName]
+        : item.text,
     id: item.id,
     repository,
+    displayName,
     needsDisambiguation: item.needsDisambiguation,
     ...(isOnMainWorktree || mainWorktree === undefined
       ? currentStatus
@@ -323,7 +441,7 @@ function toRows(
       kind: 'worktree',
       text: [
         getWorktreeDisplayName(worktree),
-        worktree.branch ?? worktree.head,
+        getWorktreeDescription(worktree),
       ],
       id: getWorktreeItemId(repository, worktree),
       parentRepository: repository,

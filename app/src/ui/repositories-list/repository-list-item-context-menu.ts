@@ -22,6 +22,10 @@ interface IRepositoryListItemContextMenuConfig {
   onRemoveRepositoryAlias: (repository: Repository) => void
   onCreateWorktree?: (repository: Repository) => void
   onShowWorktrees?: (repository: Repository) => void
+  /** Override for the copied repository name (e.g. main worktree name). */
+  repositoryName?: string
+  /** Override for the copied repository path (e.g. main worktree path). */
+  repositoryPath?: string
 }
 
 export const generateRepositoryListContextMenu = (
@@ -43,11 +47,13 @@ export const generateRepositoryListContextMenu = (
     ...buildWorktreeMenuItems(config),
     {
       label: __DARWIN__ ? 'Copy Repo Name' : 'Copy repo name',
-      action: () => writeClipboardText(repository.name),
+      action: () =>
+        writeClipboardText(config.repositoryName ?? repository.name),
     },
     {
       label: __DARWIN__ ? 'Copy Repo Path' : 'Copy repo path',
-      action: () => writeClipboardText(repository.path),
+      action: () =>
+        writeClipboardText(config.repositoryPath ?? repository.path),
     },
     { type: 'separator' },
     {
