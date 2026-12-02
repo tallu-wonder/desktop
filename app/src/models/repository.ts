@@ -168,10 +168,11 @@ export interface ILocalRepositoryState {
    */
   readonly currentTip: string | null
   /**
-   * The name of the default remote, or `null` when the repository has no
-   * remotes (i.e. when it hasn't been published yet).
+   * The name of the default remote, `null` when the repository has been
+   * checked and has no remotes (i.e. hasn't been published yet), or
+   * `undefined` until remotes have been loaded.
    */
-  readonly remoteName: string | null
+  readonly remoteName: string | null | undefined
   /**
    * Whether the currently checked out branch has an upstream tracking branch.
    */

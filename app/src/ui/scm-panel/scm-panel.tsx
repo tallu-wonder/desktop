@@ -1,4 +1,5 @@
 import * as React from 'react'
+import memoizeOne from 'memoize-one'
 
 import { ILocalRepositoryState, Repository } from '../../models/repository'
 import { PopupType } from '../../models/popup'
@@ -58,6 +59,8 @@ interface IScmPanelProps {
     number,
     ILocalRepositoryState
   >
+  readonly localRepositoryStateVersion: number
+  readonly operations: ReadonlyMap<string, ScmRowOperation>
 
   /** Whether the user has enabled the setting to confirm removing a repository */
   readonly askForConfirmationOnRemoveRepository: boolean
@@ -89,9 +92,6 @@ interface IScmPanelState {
   /** Repositories collapsed by hand, used when `expandAll` is on. */
   readonly collapsedRepositoryIds: ReadonlySet<number>
   readonly selectedItem: ScmListItem | null
-
-  /** The git operation currently running, keyed by row id */
-  readonly operations: ReadonlyMap<string, ScmRowOperation>
 }
 
 /**
@@ -102,7 +102,39 @@ interface IScmPanelState {
  * repository is selected, and its rows can act on repositories other than the
  * currently selected one.
  */
-export class ScmPanel extends React.Component<IScmPanelProps, IScmPanelState> {
+export class ScmPanel extends React.PureComponent<
+  IScmPanelProps,
+  IScmPanelState
+> {
+  private getTreeGroups = memoizeOne(
+    (
+      repositories: ReadonlyArray<Repositoryish>,
+      localRepositoryStateLookup: ReadonlyMap<number, ILocalRepositoryState>,
+      _localRepositoryStateVersion: number,
+      expandAll: boolean,
+      expandedRepositoryIds: ReadonlySet<number>,
+      collapsedRepositoryIds: ReadonlySet<number>,
+      isFiltering: boolean
+    ) =>
+      buildScmTree(
+        repositories,
+        localRepositoryStateLookup,
+        id =>
+          expandAll
+            ? !collapsedRepositoryIds.has(id)
+            : expandedRepositoryIds.has(id),
+        isFiltering
+      )
+  )
+
+  private getExpandableIds = memoizeOne(
+    (
+      repositories: ReadonlyArray<Repositoryish>,
+      localRepositoryStateLookup: ReadonlyMap<number, ILocalRepositoryState>,
+      _localRepositoryStateVersion: number
+    ) => getExpandableRepositoryIds(repositories, localRepositoryStateLookup)
+  )
+
   public constructor(props: IScmPanelProps) {
     super(props)
 
@@ -112,7 +144,6 @@ export class ScmPanel extends React.Component<IScmPanelProps, IScmPanelState> {
       expandedRepositoryIds: new Set(getNumberArray(expandedRepositoriesKey)),
       collapsedRepositoryIds: new Set(getNumberArray(collapsedRepositoriesKey)),
       selectedItem: null,
-      operations: new Map(),
     }
   }
 
@@ -135,12 +166,13 @@ export class ScmPanel extends React.Component<IScmPanelProps, IScmPanelState> {
   }
 
   public render() {
-    // Not memoized: `localRepositoryStateLookup` is mutated in place by the
-    // app store, so comparing it by reference would keep us on a stale tree.
-    const groups = buildScmTree(
+    const groups = this.getTreeGroups(
       this.props.repositories,
       this.props.localRepositoryStateLookup,
-      this.isExpanded,
+      this.props.localRepositoryStateVersion,
+      this.state.expandAll,
+      this.state.expandedRepositoryIds,
+      this.state.collapsedRepositoryIds,
       this.state.filterText.length > 0
     )
 
@@ -178,11 +210,11 @@ export class ScmPanel extends React.Component<IScmPanelProps, IScmPanelState> {
           groups={groups}
           invalidationProps={{
             repositories: this.props.repositories,
-            localRepositoryStateLookup: this.props.localRepositoryStateLookup,
+            localRepositoryStateVersion: this.props.localRepositoryStateVersion,
             expandAll: this.state.expandAll,
             expandedRepositoryIds: this.state.expandedRepositoryIds,
             collapsedRepositoryIds: this.state.collapsedRepositoryIds,
-            operations: this.state.operations,
+            operations: this.props.operations,
             filterText: this.state.filterText,
           }}
           getGroupAriaLabel={this.getGroupAriaLabelGetter(groups)}
@@ -200,7 +232,7 @@ export class ScmPanel extends React.Component<IScmPanelProps, IScmPanelState> {
       onPull={this.onPull}
       onPush={this.onPush}
       onOverflowMenu={this.onOverflowMenu}
-      operation={this.state.operations.get(item.id) ?? null}
+      operation={this.props.operations.get(item.id) ?? null}
     />
   )
 
@@ -362,9 +394,10 @@ export class ScmPanel extends React.Component<IScmPanelProps, IScmPanelState> {
    * has worktrees to show in the first place.
    */
   private renderExpandCollapseAllButton() {
-    const expandable = getExpandableRepositoryIds(
+    const expandable = this.getExpandableIds(
       this.props.repositories,
-      this.props.localRepositoryStateLookup
+      this.props.localRepositoryStateLookup,
+      this.props.localRepositoryStateVersion
     )
     const anyExpanded = [...expandable].some(this.isExpanded)
     const label = anyExpanded
@@ -415,11 +448,7 @@ export class ScmPanel extends React.Component<IScmPanelProps, IScmPanelState> {
     const repository = getActionRepository(item)
 
     if (repository !== null) {
-      this.runOperation(item.id, 'pull', async () =>
-        this.props.dispatcher.pull(
-          await this.props.dispatcher.prepareForScmPanelOperation(repository)
-        )
-      )
+      this.props.dispatcher.runScmPanelOperation(item.id, 'pull', repository)
     }
   }
 
@@ -430,7 +459,7 @@ export class ScmPanel extends React.Component<IScmPanelProps, IScmPanelState> {
       return
     }
 
-    if (item.kind === 'repository' && item.remoteName === null) {
+    if (item.remoteName === null) {
       this.props.dispatcher.showPopup({
         type: PopupType.PublishRepository,
         repository,
@@ -438,45 +467,8 @@ export class ScmPanel extends React.Component<IScmPanelProps, IScmPanelState> {
       return
     }
 
-    this.runOperation(item.id, 'push', async () =>
-      this.props.dispatcher.push(
-        await this.props.dispatcher.prepareForScmPanelOperation(repository)
-      )
-    )
+    this.props.dispatcher.runScmPanelOperation(item.id, 'push', repository)
   }
-
-  /**
-   * Run a git operation on behalf of a row, showing progress on that row and
-   * that row only. A fetch reaches the whole repository (one object store is
-   * shared by a repository and all of its worktrees), but spinning every
-   * related row made it look like the wrong worktree was being fetched.
-   */
-  private runOperation = async (
-    rowId: string,
-    operation: ScmRowOperation,
-    run: () => Promise<void>
-  ) => {
-    this.setOperation(rowId, operation)
-
-    try {
-      await run()
-    } finally {
-      this.setOperation(rowId, null)
-    }
-  }
-
-  private setOperation = (rowId: string, operation: ScmRowOperation | null) =>
-    this.setState(prevState => {
-      const operations = new Map(prevState.operations)
-
-      if (operation === null) {
-        operations.delete(rowId)
-      } else {
-        operations.set(rowId, operation)
-      }
-
-      return { operations }
-    })
 
   private onOverflowMenu = (
     item: ScmListItem,

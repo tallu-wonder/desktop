@@ -3395,6 +3395,8 @@ export class App extends React.Component<IAppProps, IAppState> {
           repositories={this.state.repositories}
           selectedRepository={this.getSelectedRepositoryish()}
           localRepositoryStateLookup={this.state.localRepositoryStateLookup}
+          localRepositoryStateVersion={this.state.localRepositoryStateVersion}
+          operations={this.state.scmPanelOperations}
           askForConfirmationOnRemoveRepository={
             this.state.askForConfirmationOnRepositoryRemoval
           }

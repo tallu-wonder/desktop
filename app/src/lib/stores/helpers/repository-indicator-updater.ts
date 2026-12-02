@@ -137,6 +137,10 @@ export class RepositoryIndicatorUpdater {
         log.debug(
           `[RepositoryIndicatorUpdater] Resuming after ${pausedTime / 1000}s`
         )
+
+        if (!this.running) {
+          return
+        }
       }
 
       done.add(repository.id)
@@ -175,16 +179,38 @@ export class RepositoryIndicatorUpdater {
     )
     this.refreshInterval = refreshInterval
 
-    if (this.running) {
+    // Only reschedule when idle; an active pass reschedules itself with the
+    // new interval as soon as it finishes. Scheduling mid-pass would fire an
+    // overlapping timer and queue a redundant follow-up pass.
+    if (this.running && !this.refreshing) {
       this.clearRefreshTimeout()
       this.scheduleRefresh()
     }
   }
 
-  /** Refresh every repository now, without waiting for the next interval. */
-  public refreshNow() {
+  /**
+   * Refresh every repository now, without waiting for the next interval.
+   *
+   * When `minAgeMs` is provided, skips the request if a pass is already in
+   * flight or started less than `minAgeMs` ago, so rapid focus switches don't
+   * kick off back-to-back passes.
+   */
+  public refreshNow(minAgeMs: number = 0) {
     if (!this.running) {
       return
+    }
+
+    if (minAgeMs > 0) {
+      if (this.refreshing) {
+        return
+      }
+
+      if (
+        this.lastRefreshStartedAt !== null &&
+        Date.now() - this.lastRefreshStartedAt < minAgeMs
+      ) {
+        return
+      }
     }
 
     if (this.refreshing) {
@@ -207,7 +233,19 @@ export class RepositoryIndicatorUpdater {
     if (this.running) {
       log.debug('[RepositoryIndicatorUpdater] Stopping')
       this.running = false
+      this.refreshRequested = false
       this.clearRefreshTimeout()
+
+      // Release an in-flight pass awaiting `pausePromise` so it exits and
+      // clears `refreshing`, while keeping a fresh pending promise so a later
+      // `start()` while still paused remains paused until `resume()`.
+      if (this.resolvePausePromise !== null) {
+        const resolve = this.resolvePausePromise
+        this.pausePromise = new Promise<void>(r => {
+          this.resolvePausePromise = r
+        })
+        resolve()
+      }
     }
   }
 
