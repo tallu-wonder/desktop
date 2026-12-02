@@ -373,6 +373,13 @@ export type PopupDetail =
       type: PopupType.WarningBeforeReset
       repository: Repository
       commit: Commit
+      /** The branch being reset, or null when HEAD is detached. */
+      branchName: string | null
+      /** How many commits the reset takes off the branch. */
+      removedCommitCount: number
+      /** How many of those are already on the branch's upstream. */
+      pushedCommitCount: number
+      hasUncommittedChanges: boolean
     }
   | {
       type: PopupType.InvalidatedToken

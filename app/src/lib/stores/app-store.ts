@@ -222,6 +222,8 @@ import {
   GitResetMode,
   reset,
   getBranchAheadBehind,
+  getAheadBehind,
+  revSymmetricDifference,
   getRebaseInternalState,
   getCommit,
   appendIgnoreFile,
@@ -6134,34 +6136,61 @@ export class AppStore extends TypedBaseStore<IAppState> {
   public async _resetToCommit(
     repository: Repository,
     commit: Commit,
-    showConfirmationDialog: boolean
+    showConfirmationDialog: boolean,
+    mode: GitResetMode = GitResetMode.Mixed
   ): Promise<void> {
     const gitStore = this.gitStoreCache.get(repository)
-    const repositoryState = this.repositoryStateCache.get(repository)
-    const { changesState } = repositoryState
-    const isWorkingDirectoryClean =
-      changesState.workingDirectory.files.length === 0
 
-    // Warn the user if there are changes in the working directory
-    if (showConfirmationDialog && !isWorkingDirectoryClean) {
+    // Resetting moves the branch and can throw work away, so it's always
+    // confirmed, and the dialog says what's about to go.
+    if (showConfirmationDialog) {
+      const repositoryState = this.repositoryStateCache.get(repository)
+      const { changesState, branchesState, aheadBehind } = repositoryState
+      const { tip } = branchesState
+      const upstream = tip.kind === TipState.Valid ? tip.branch.upstream : null
+
+      const removed = await getAheadBehind(
+        repository,
+        revSymmetricDifference(commit.sha, 'HEAD')
+      )
+      const upstreamOnly =
+        upstream !== null
+          ? await getAheadBehind(
+              repository,
+              revSymmetricDifference(commit.sha, upstream)
+            )
+          : null
+
+      // Commits the upstream has beyond the target, less the ones this
+      // branch never had in the first place.
+      const pushedCommitCount = Math.max(
+        (upstreamOnly?.behind ?? 0) - (aheadBehind?.behind ?? 0),
+        0
+      )
+
       return this._showPopup({
         type: PopupType.WarningBeforeReset,
         repository,
         commit,
+        branchName: tip.kind === TipState.Valid ? tip.branch.name : null,
+        removedCommitCount: removed?.behind ?? 0,
+        pushedCommitCount,
+        hasUncommittedChanges: changesState.workingDirectory.files.length > 0,
       })
     }
 
-    // Make sure we show the changes after resetting to the commit
-    await this._changeRepositorySection(
-      repository,
-      RepositorySectionTab.Changes
-    )
+    // A mixed reset leaves the removed commits' changes in the working
+    // directory, so show them. A hard reset leaves nothing to show.
+    if (mode !== GitResetMode.Hard) {
+      await this._changeRepositorySection(
+        repository,
+        RepositorySectionTab.Changes
+      )
+    }
 
     await gitStore.performFailableOperation(() =>
-      reset(repository, GitResetMode.Mixed, commit.sha)
+      reset(repository, mode, commit.sha)
     )
-
-    // this.statsStore.recordCommitUndone(isWorkingDirectoryClean)
 
     return this._refreshRepository(repository)
   }

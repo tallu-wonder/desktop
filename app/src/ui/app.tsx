@@ -2530,6 +2530,10 @@ export class App extends React.Component<IAppProps, IAppState> {
             dispatcher={this.props.dispatcher}
             repository={repository}
             commit={commit}
+            branchName={popup.branchName}
+            removedCommitCount={popup.removedCommitCount}
+            pushedCommitCount={popup.pushedCommitCount}
+            hasUncommittedChanges={popup.hasUncommittedChanges}
             onDismissed={onPopupDismissedFn}
           />
         )
