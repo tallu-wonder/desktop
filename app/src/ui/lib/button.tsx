@@ -22,6 +22,12 @@ export interface IButtonProps {
   readonly onContextMenu?: (event: React.MouseEvent<HTMLButtonElement>) => void
 
   /**
+   * A function that's called when the user presses a pointer button over the
+   * button.
+   */
+  readonly onMouseDown?: (event: React.MouseEvent<HTMLButtonElement>) => void
+
+  /**
    * A function that's called when the user moves over the button with
    * a pointer device.
    */
@@ -239,7 +245,8 @@ export class Button extends React.Component<IButtonProps, {}> {
       <button
         id={this.props.id}
         className={className}
-        onClick={disabled ? preventDefault : this.onClick}
+        onClick={disabled ? preventDisabledClick : this.onClick}
+        onMouseDown={this.props.onMouseDown}
         onKeyDown={this.props.onKeyDown}
         onContextMenu={disabled ? preventDefault : this.onContextMenu}
         type={this.props.type || 'button'}
@@ -297,3 +304,8 @@ export class Button extends React.Component<IButtonProps, {}> {
 }
 
 const preventDefault = (e: Event | React.SyntheticEvent) => e.preventDefault()
+
+const preventDisabledClick = (e: React.SyntheticEvent) => {
+  e.preventDefault()
+  e.stopPropagation()
+}
