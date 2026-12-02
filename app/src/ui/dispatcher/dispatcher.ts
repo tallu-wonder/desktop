@@ -37,6 +37,7 @@ import {
   getRebaseSnapshot,
   getRepositoryType,
   listWorktrees,
+  GitResetMode,
 } from '../../lib/git'
 import { isGitOnPath } from '../../lib/is-git-on-path'
 import {
@@ -960,13 +961,18 @@ export class Dispatcher {
   public resetToCommit(
     repository: Repository,
     commit: Commit,
-    showConfirmationDialog: boolean = true
+    showConfirmationDialog: boolean = true,
+    mode: GitResetMode = GitResetMode.Mixed
   ): Promise<void> {
-    this.statsStore.increment('resetToCommitCount')
+    if (!showConfirmationDialog) {
+      this.statsStore.increment('resetToCommitCount')
+    }
+
     return this.appStore._resetToCommit(
       repository,
       commit,
-      showConfirmationDialog
+      showConfirmationDialog,
+      mode
     )
   }
 
