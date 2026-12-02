@@ -467,6 +467,7 @@ const defaultSidebarWidth: number = 250
 const sidebarWidthConfigKey: string = 'sidebar-width'
 
 const defaultScmPanelWidth: number = 360
+const minScmPanelWidth: number = 220
 const scmPanelWidthConfigKey: string = 'scm-panel-width'
 const scmPanelVisibleConfigKey: string = 'scm-panel-visible'
 
@@ -1136,8 +1137,12 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.accountsStore.onDidError(error => this.emitError(error))
 
     this.repositoriesStore.onDidUpdate(updateRepositories => {
+      const hadRepositories = this.repositories.length > 0
       this.repositories = updateRepositories
       this.updateRepositorySelectionAfterRepositoriesChanged()
+      if (hadRepositories !== this.repositories.length > 0) {
+        this.updateResizableConstraints()
+      }
       this.emitUpdate()
     })
 
@@ -2804,16 +2809,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
     // Start with all the available width
     let available = window.innerWidth
 
-    // The source control panel sits to the left of everything else, so its
-    // width is off the table before we start allocating the sidebar and the
-    // toolbar buttons.
-    const maxScmPanelWidth = Math.max(available - 400, 150)
-    this.scmPanelWidth = constrain(this.scmPanelWidth, 150, maxScmPanelWidth)
-
-    if (this.scmPanelVisible) {
-      available -= clamp(this.scmPanelWidth)
-    }
-
     // // The tutorial currently has a fixed-width sidebar which we have to account
     // // for so it makes sense to limit the width of the file list in order to
     // // give the tutorial enough space to show its content.
@@ -2822,14 +2817,36 @@ export class AppStore extends TypedBaseStore<IAppState> {
         ? 0
         : 650
 
+    // The source control panel sits to the left of everything else, so its
+    // width is off the table before we start allocating the sidebar and the
+    // toolbar buttons. It is not rendered when there are no repositories.
+    const isScmPanelRendered =
+      this.scmPanelVisible && this.repositories.length > 0
+    const minMainWidth = Math.max(600, 220 + tutorialMinWidth)
+    const maxScmPanelWidth = Math.max(
+      available - minMainWidth,
+      minScmPanelWidth
+    )
+    this.scmPanelWidth = constrain(
+      this.scmPanelWidth,
+      minScmPanelWidth,
+      maxScmPanelWidth
+    )
+
+    if (isScmPanelRendered) {
+      available -= clamp(this.scmPanelWidth)
+    }
+
     // Working our way from left to right (i.e. giving priority to the leftmost
     // pane when we need to constrain the width)
     //
     // 220 was determined as the minimum value since it is the smallest width
     // that will still fit the placeholder text in the branch selector textbox
     // of the history tab
-    const maxSidebarWidth =
-      available - Math.max(toolbarButtonsMinWidth, tutorialMinWidth)
+    const maxSidebarWidth = Math.max(
+      available - Math.max(toolbarButtonsMinWidth, tutorialMinWidth),
+      220
+    )
     this.sidebarWidth = constrain(this.sidebarWidth, 220, maxSidebarWidth)
 
     // Now calculate the width we have left to distribute for the other panes

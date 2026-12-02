@@ -4,6 +4,7 @@ import { Repository, ILocalRepositoryState } from '../../src/models/repository'
 import { WorktreeEntry } from '../../src/models/worktree'
 import {
   buildScmTree,
+  filterScmItems,
   getExpandableRepositoryIds,
   ScmListItem,
 } from '../../src/ui/scm-panel/scm-tree'
@@ -11,6 +12,7 @@ import {
   describePullAvailability,
   describePushAvailability,
 } from '../../src/ui/scm-panel/scm-row'
+import { generateWorktreeContextMenuItems } from '../../src/ui/worktrees/worktree-list-item-context-menu'
 
 const worktree = (
   path: string,
@@ -411,5 +413,102 @@ describe('source control panel tree', () => {
     assert.ok(activeTrackingWt.kind === 'worktree')
     assert.equal(describePullAvailability(activeTrackingWt), null)
     assert.equal(describePushAvailability(activeTrackingWt), null)
+  })
+
+  it('keeps a non-GitHub repository name and sort position stable when switched onto a worktree', () => {
+    const zzzLinked = worktree('/worktrees/zzz-feature', 'linked', 'feature')
+    const alphaSwitched = repo(zzzLinked.path, 1, main.path)
+    const bravo = repo('/repos/bravo', 2)
+    const bravoMain = worktree('/repos/bravo', 'main', 'main')
+
+    const items = rows(
+      [alphaSwitched, bravo],
+      new Map([
+        [1, stateFor([main, zzzLinked], 'feature')],
+        [2, stateFor([bravoMain], 'main')],
+      ]),
+      () => false
+    )
+
+    assert.equal(items.length, 2)
+    const [first, second] = items
+    assert.ok(first.kind === 'repository' && second.kind === 'repository')
+    assert.equal(first.displayName, 'alpha')
+    assert.equal(second.displayName, 'bravo')
+    assert.deepStrictEqual(first.text, ['alpha'])
+  })
+
+  it('uses stripped branch names in worktree filter text so refs/heads does not match', () => {
+    const alpha = repo('/repos/alpha', 1)
+    const lookup = new Map([[1, stateFor([main, linked])]])
+
+    const items = rows([alpha], lookup, () => true, true)
+    const [, wt] = items
+    assert.ok(wt.kind === 'worktree')
+    assert.deepStrictEqual(wt.text, ['alpha-feature', 'feature'])
+    assert.equal(filterScmItems('heads', items).length, 0)
+  })
+
+  it('keeps parent repository rows for context when filtering matches a worktree', () => {
+    const alpha = repo('/repos/alpha', 1)
+    const bravo = repo('/repos/bravo', 2)
+    const bravoMain = worktree('/repos/bravo', 'main', 'main')
+    const bravoFix = worktree('/worktrees/bravo-hotfix', 'linked', 'hotfix')
+    const lookup = new Map([
+      [1, stateFor([main, linked])],
+      [2, stateFor([bravoMain, bravoFix])],
+    ])
+
+    const items = rows([alpha, bravo], lookup, () => false, true)
+    const matched = filterScmItems('hotfix', items)
+
+    assert.equal(matched.length, 2)
+    assert.equal(matched[0].item.kind, 'repository')
+    assert.equal(matched[0].item.id, '2')
+    assert.equal(matched[0].score, 0)
+    assert.deepStrictEqual(matched[0].matches, { title: [], subtitle: [] })
+
+    assert.equal(matched[1].item.kind, 'worktree')
+    assert.ok(matched[1].score > 0)
+  })
+
+  it('includes open-in actions on worktree context menus and disables them when prunable', () => {
+    const items = generateWorktreeContextMenuItems({
+      path: '/worktrees/alpha-feature',
+      isMainWorktree: false,
+      isLocked: false,
+      isPrunable: false,
+      shellLabel: 'Terminal',
+      externalEditorLabel: 'VS Code',
+      onOpenInShell: () => {},
+      onShowInFileManager: () => {},
+      onOpenInExternalEditor: () => {},
+    })
+
+    const shellItem = items.find(i => i.label === 'Open in Terminal')
+    const editorItem = items.find(i => i.label === 'Open in VS Code')
+    assert.ok(shellItem !== undefined && shellItem.enabled === true)
+    assert.ok(editorItem !== undefined && editorItem.enabled === true)
+
+    const prunableItems = generateWorktreeContextMenuItems({
+      path: '/worktrees/alpha-gone',
+      isMainWorktree: false,
+      isLocked: false,
+      isPrunable: true,
+      shellLabel: 'Terminal',
+      externalEditorLabel: 'VS Code',
+      onOpenInShell: () => {},
+      onShowInFileManager: () => {},
+      onOpenInExternalEditor: () => {},
+    })
+
+    const prunableShell = prunableItems.find(
+      i => i.label === 'Open in Terminal'
+    )
+    const prunableEditor = prunableItems.find(
+      i => i.label === 'Open in VS Code'
+    )
+    assert.ok(prunableShell !== undefined && prunableShell.enabled === false)
+    assert.ok(prunableEditor !== undefined && prunableEditor.enabled === false)
   })
 })

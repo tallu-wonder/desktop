@@ -217,6 +217,13 @@
 
     .ref-name {
       @include ellipsis;
+
+      mark {
+        font-weight: bold;
+        background-color: inherit;
+        color: currentColor;
+        text-decoration: underline;
+      }
     }
   }
 

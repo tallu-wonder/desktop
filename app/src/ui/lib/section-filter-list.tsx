@@ -177,6 +177,22 @@ interface ISectionFilterListProps<T extends IFilterListItem, GroupIdentifier> {
   readonly hideFilterRow?: boolean
 
   /**
+   * Whether the filter input should automatically receive focus when mounted.
+   * Defaults to true (for dropdowns/foldouts); persistent panels should set
+   * this to false so they don't steal focus on mount.
+   */
+  readonly autoFocusFilter?: boolean
+
+  /**
+   * Optional custom matcher for filtering a group's items. When omitted, the
+   * default fuzzy matcher is used.
+   */
+  readonly filterItems?: (
+    filterText: string,
+    items: ReadonlyArray<T>
+  ) => ReadonlyArray<IMatch<T>>
+
+  /**
    * A handler called whenever a context menu event is received on the
    * row container element.
    *
@@ -225,13 +241,15 @@ export class SectionFilterList<
       this.filterTextBox = props.filterTextBox
     }
 
-    this.state = createStateUpdate(props, null)
+    this.state = createStateUpdate(props, null, props.filterItems)
   }
 
   public componentWillReceiveProps(
     nextProps: ISectionFilterListProps<T, GroupIdentifier>
   ) {
-    this.setState(createStateUpdate(nextProps, this.state))
+    this.setState(
+      createStateUpdate(nextProps, this.state, nextProps.filterItems)
+    )
   }
 
   public componentDidUpdate(
@@ -276,7 +294,15 @@ export class SectionFilterList<
   }
 
   public componentDidMount() {
+    if (this.filterTextBox !== null && this.props.autoFocusFilter !== false) {
+      this.filterTextBox.selectAll()
+    }
+  }
+
+  /** Focus the filter input and select any existing text. */
+  public focusFilter() {
     if (this.filterTextBox !== null) {
+      this.filterTextBox.focus()
       this.filterTextBox.selectAll()
     }
   }
@@ -287,7 +313,7 @@ export class SectionFilterList<
         ref={this.onTextBoxRef}
         displayClearButton={true}
         prefixedIcon={octicons.search}
-        autoFocus={true}
+        autoFocus={this.props.autoFocusFilter !== false}
         placeholder={this.props.placeholderText || 'Filter'}
         className="filter-list-filter-field"
         onValueChanged={this.onFilterValueChanged}
@@ -695,11 +721,16 @@ export class SectionFilterList<
         return event.preventDefault()
       }
 
-      const row = findNextSelectableRow(
-        rowCount,
-        { direction: 'down', row: InvalidRowIndexPath },
-        this.canSelectRow
+      const row = !rowIndexPathEquals(
+        this.state.selectedRow,
+        InvalidRowIndexPath
       )
+        ? this.state.selectedRow
+        : findNextSelectableRow(
+            rowCount,
+            { direction: 'down', row: InvalidRowIndexPath },
+            this.canSelectRow
+          )
 
       if (row != null) {
         this.onRowClick(row, { kind: 'keyboard', event })
@@ -732,11 +763,16 @@ function getFirstVisibleRow<T extends IFilterListItem, GroupIdentifier>(
 
 function createStateUpdate<T extends IFilterListItem, GroupIdentifier>(
   props: ISectionFilterListProps<T, GroupIdentifier>,
-  state: IFilterListState<T, GroupIdentifier> | null
+  state: IFilterListState<T, GroupIdentifier> | null,
+  filterItems?: (
+    filterText: string,
+    items: ReadonlyArray<T>
+  ) => ReadonlyArray<IMatch<T>>
 ) {
   const rows = new Array<Array<IFilterListRow<T, GroupIdentifier>>>()
   const filter = (props.filterText || '').toLowerCase()
   let selectedRow = InvalidRowIndexPath
+  let firstMatchedRow = InvalidRowIndexPath
   let section = 0
   const selectedItem = props.selectedItem
   const groupIndices = []
@@ -744,7 +780,9 @@ function createStateUpdate<T extends IFilterListItem, GroupIdentifier>(
   for (const [idx, group] of props.groups.entries()) {
     const groupRows = new Array<IFilterListRow<T, GroupIdentifier>>()
     const items: ReadonlyArray<IMatch<T>> = filter
-      ? match(filter, group.items, getText)
+      ? filterItems
+        ? filterItems(filter, group.items)
+        : match(filter, group.items, getText)
       : group.items.map(item => ({
           score: 1,
           matches: { title: [], subtitle: [] },
@@ -761,12 +799,25 @@ function createStateUpdate<T extends IFilterListItem, GroupIdentifier>(
       groupRows.push({ kind: 'group', identifier: group.identifier })
     }
 
-    for (const { item, matches } of items) {
-      if (selectedItem && item.id === selectedItem.id) {
-        selectedRow = {
-          section,
-          row: groupRows.length,
-        }
+    for (const { item, matches, score } of items) {
+      const rowIndex = {
+        section,
+        row: groupRows.length,
+      }
+
+      if (
+        rowIndexPathEquals(firstMatchedRow, InvalidRowIndexPath) &&
+        score > 0
+      ) {
+        firstMatchedRow = rowIndex
+      }
+
+      if (
+        selectedItem &&
+        item.id === selectedItem.id &&
+        (!filter || score > 0)
+      ) {
+        selectedRow = rowIndex
       }
 
       groupRows.push({ kind: 'item', item, matches })
@@ -778,8 +829,10 @@ function createStateUpdate<T extends IFilterListItem, GroupIdentifier>(
 
   if (selectedRow.row < 0 && filter.length) {
     // If the selected item isn't in the list (e.g., filtered out), then
-    // select the first visible item.
-    selectedRow = getFirstVisibleRow(rows)
+    // select the first matched item (falling back to the first visible item).
+    selectedRow = !rowIndexPathEquals(firstMatchedRow, InvalidRowIndexPath)
+      ? firstMatchedRow
+      : getFirstVisibleRow(rows)
   }
 
   // Stay true if already set, otherwise become true if the filter has content
